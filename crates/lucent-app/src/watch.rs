@@ -26,7 +26,7 @@ fn buttons_down() -> bool {
 
 const FULLSCREEN_POLL: Duration = Duration::from_millis(150);
 /// The pointer lies still after this long without a move.
-const POINTER_REST: Duration = Duration::from_millis(500);
+pub const POINTER_REST: Duration = Duration::from_millis(500);
 const MONITOR_POLL: Duration = Duration::from_millis(500);
 /// Cursor polls stay fast within this many physical px of a dock (as the Tauri watcher's `POLL_NEAR_PX`).
 const NEAR_PX: i32 = 240;

@@ -416,19 +416,29 @@ fn modified_app_click(scale: f32) -> Option<dock::ModifiedAppClick> {
     })
 }
 
-/// Polls the cursor for dock `index` (no hook): every 100 ms while it is away, every 8 ms near the dock or while a
-/// menu is open, and only sends positions while near (plus the one that leaves). A resting cursor sends nothing.
+/// How long until the cursor is looked at again. One lying still near the dock is looked at as seldom as one far away,
+/// until it moves: over the bar itself Windows reports every move anyway (`WindowEvent::CursorMoved`).
+fn cursor_poll(in_window: bool, menu: bool, resting: bool, held: bool) -> Duration {
+    if menu || (in_window && (!resting || held)) { POLL_NEAR } else { POLL_FAR }
+}
+
+/// Polls the cursor for dock `index` (no hook): every 100 ms while it is away or at rest, every 8 ms while it moves near
+/// the dock or a menu is open, and only sends positions while near (plus the one that leaves).
 /// While a menu is open it also watches Escape and presses outside Lucent: the dock never takes the keyboard focus
 /// (WS_EX_NOACTIVATE), and a press on another window never reaches it.
 fn start_cursor_thread(index: usize, proxy: EventLoopProxy<UserEvent>, shared: Arc<Shared>) {
     let _ = std::thread::Builder::new().name(format!("lucent-cursor-{index}")).spawn(move || {
         let mut last = (i32::MIN, i32::MIN);
+        let mut seen = (None, Instant::now());
         let (mut was_near, mut was_down, mut was_esc) = (false, true, true);
         let own_pid = unsafe { GetCurrentProcessId() };
         let own = |h: isize| apps_enum::window_pid(HWND(h as *mut core::ffi::c_void)) == own_pid;
         let mut front = None::<isize>;
         while !shared.gone.load(Ordering::Relaxed) {
             let p = overlay::cursor();
+            if p != seen.0 {
+                seen = (p, Instant::now());
+            }
             let menu = shared.menu_open.load(Ordering::Relaxed);
             let r = shared.window();
             let in_window = p.is_some_and(|p| r.right > r.left && p.0 >= r.left - NEAR_PX && p.0 < r.right + NEAR_PX && p.1 >= r.top - NEAR_PX && p.1 < r.bottom + NEAR_PX);
@@ -463,7 +473,9 @@ fn start_cursor_thread(index: usize, proxy: EventLoopProxy<UserEvent>, shared: A
             } else {
                 (was_down, was_esc, front) = (true, true, None);
             }
-            std::thread::sleep(if in_window || menu { POLL_NEAR } else { POLL_FAR });
+            // Not read while a menu is open: that would swallow a tap `key_pressed` has not seen yet.
+            let held = in_window && !menu && left_held();
+            std::thread::sleep(cursor_poll(in_window, menu, seen.1.elapsed() >= watch::POINTER_REST, held));
         }
     });
 }
@@ -5951,6 +5963,16 @@ fn pick_media_bar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cursor_at_rest_near_the_dock_is_polled_as_one_far_away() {
+        assert_eq!(cursor_poll(true, false, false, false), POLL_NEAR);
+        assert_eq!(cursor_poll(true, false, true, false), POLL_FAR);
+        assert_eq!(cursor_poll(true, false, true, true), POLL_NEAR, "something is held over the bar");
+        // An open menu watches for Escape and presses elsewhere, wherever the cursor lies.
+        assert_eq!(cursor_poll(false, true, true, false), POLL_NEAR);
+        assert_eq!(cursor_poll(false, false, false, false), POLL_FAR);
+    }
 
     #[test]
     fn a_menu_closes_when_another_program_comes_to_the_front() {
