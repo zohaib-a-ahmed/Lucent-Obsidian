@@ -1727,6 +1727,8 @@ impl App {
             }
         }
         lucent_core::win32::dock::set_gaming(on);
+        // Windows waits for the hook at every mouse move, and in a game this process runs at a low priority.
+        genie::set_title_bar_hook(!on && self.settings.macos_window_animation);
         lucent_core::win32::working_set::set_quiet(on);
         self.sync_demand();
         // The notch drops its live glass for the game (`notch_game_glass` keeps it), or gets it back.
@@ -4007,7 +4009,7 @@ impl App {
         }
         if (&new.window_animation_style, &new.window_animation_speed, new.macos_window_animation) != (&old.window_animation_style, &old.window_animation_speed, old.macos_window_animation) {
             genie::set_style(&new.window_animation_style, &new.window_animation_speed);
-            genie::set_title_bar_hook(new.macos_window_animation);
+            genie::set_title_bar_hook(new.macos_window_animation && self.gaming.is_none());
         }
         // Only while this run manages the taskbar (`--hide-taskbar`): given back, then taken in the new mode.
         if new.taskbar_mode != old.taskbar_mode && self.options.hide_taskbar {
