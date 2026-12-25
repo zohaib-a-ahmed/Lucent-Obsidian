@@ -25,6 +25,8 @@ fn buttons_down() -> bool {
 }
 
 const FULLSCREEN_POLL: Duration = Duration::from_millis(150);
+/// The pointer lies still after this long without a move.
+const POINTER_REST: Duration = Duration::from_millis(500);
 const MONITOR_POLL: Duration = Duration::from_millis(500);
 /// Cursor polls stay fast within this many physical px of a dock (as the Tauri watcher's `POLL_NEAR_PX`).
 const NEAR_PX: i32 = 240;
@@ -176,6 +178,12 @@ struct PerDock {
     /// A window animation just landed with the cursor at the edge: it must leave the edge before resting there counts.
     landed: bool,
     stale: StaleHold,
+}
+
+/// Whether an auto-hiding dock needs the fast poll. A hidden one only comes back at the screen edge: a pointer lying
+/// still near it is looked at as seldom as one far away, until it moves.
+fn poll_fast(auto: &AutoHide, near: bool, resting: bool) -> bool {
+    auto.is_leaving() || (near && !(resting && auto.is_hidden()))
 }
 
 /// A fullscreen app (or a game covering it) is in front on `monitor` now.
@@ -401,6 +409,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
     let (mut generation, mut per): (u64, Vec<PerDock>) = (u64::MAX, Vec::new());
     let mut monitors = monitor_rects();
     let mut last_tick = Instant::now();
+    let mut pointer = (None, last_tick);
     let mut was_gaming = false;
     let mut un_game_since: Option<Instant> = None;
     loop {
@@ -422,6 +431,10 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
         let fg = foreground_info(front);
         let d3d = hide_full && fg.as_ref().is_some_and(d3d_decides) && d3d_fullscreen();
         let cursor = crate::overlay::cursor().map(|(x, y)| POINT { x, y });
+        if cursor != pointer.0 {
+            pointer = (cursor, now);
+        }
+        let resting = now.duration_since(pointer.1) >= POINTER_REST;
         // An app window in front: a desktop-only dock slides away (the edge still brings it back).
         let app_in_front = desktop_only && !desktop_in_front(fg.as_ref());
         // Genie lock: the dock stays put while a window pours into it or back out (its icon is the target).
@@ -521,7 +534,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                 st.dwell.reset();
             }
             // Never behind a fullscreen app: only a dock on screen is put back over the taskbar.
-            if !full && d.hwnd != 0 && crate::overlay::keep_above_taskbar(windows::Win32::Foundation::HWND(d.hwnd as *mut _), d.window) {
+            if !full && !st.auto.is_hidden() && d.hwnd != 0 && crate::overlay::keep_above_taskbar(windows::Win32::Foundation::HWND(d.hwnd as *mut _), d.window) {
                 eprintln!("lucent-obsidian: dock {i} put back over the Windows taskbar");
             }
             if maximized != st.maximized {
@@ -572,7 +585,7 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
                     return;
                 }
             }
-            fast |= st.auto.is_leaving() || near_any(c, &[d.window], NEAR_PX);
+            fast |= poll_fast(&st.auto, near_any(c, &[d.window], NEAR_PX), resting);
         }
         if now.duration_since(last_tick) >= MONITOR_POLL {
             last_tick = now;
@@ -599,6 +612,21 @@ fn run<E: From<Event> + std::fmt::Debug>(state: Arc<Mutex<State>>, poke: Receive
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pointer_at_rest_near_a_hidden_dock_is_polled_slowly() {
+        let (shown, hidden) = (AutoHide::default(), AutoHide::hidden());
+        assert!(!poll_fast(&hidden, true, true));
+        assert!(poll_fast(&hidden, true, false), "it moves: the edge must answer at once");
+        assert!(poll_fast(&shown, true, true), "a dock on screen has to notice when the pointer leaves");
+        assert!(!poll_fast(&shown, false, false) && !poll_fast(&hidden, false, false));
+        // Sliding out: fast to its end, wherever the pointer is.
+        let (mut leaving, t0) = (AutoHide::default(), Instant::now());
+        let away = AutoHideSample { away: true, ..Default::default() };
+        leaving.step(true, away, t0);
+        leaving.step(true, away, t0 + Duration::from_secs(1));
+        assert!(leaving.is_leaving() && poll_fast(&leaving, false, true));
+    }
 
     #[test]
     fn startup_announces_the_free_screen_even_when_the_game_hides_the_primary() {

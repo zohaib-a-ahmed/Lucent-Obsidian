@@ -105,7 +105,8 @@ pub fn keep_above_taskbar(dock: HWND, dock_rect: RECT) -> bool {
     for _ in 0..32 {
         let Some(above) = prev(w) else { return false };
         w = above;
-        if is_tray(w) && unsafe { IsWindowVisible(w) }.as_bool() && overlaps(w) {
+        // The cheap question first: most windows up here are hidden.
+        if unsafe { IsWindowVisible(w) }.as_bool() && overlaps(w) && is_tray(w) {
             let after = prev(w).unwrap_or(HWND_TOPMOST);
             let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
             let _ = unsafe { SetWindowPos(dock, Some(after), 0, 0, 0, 0, flags) };
