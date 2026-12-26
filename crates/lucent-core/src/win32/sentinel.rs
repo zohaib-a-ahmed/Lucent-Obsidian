@@ -8,6 +8,7 @@
 //! * opt-in Alt+Space search hotkey (`searchHotkey`), registered and released on this thread
 //! * the work-area appbars of « Réserver l'espace » (appbar.rs), which need a thread that pumps messages
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use once_cell::sync::OnceCell;
@@ -52,6 +53,8 @@ pub const HOTKEY_REPORT_ID: i32 = 0x4C52; // "LR"
 const WM_APP_APPBARS: u32 = WM_APP + 0x30;
 /// Register (wParam 1) or release (0) Alt+Space on this thread: a hotkey belongs to the thread of its window.
 const WM_APP_SEARCH_HOTKEY: u32 = WM_APP + 0x32;
+/// Start (wParam 1) or stop (0) hearing about moved windows: a hook belongs to the thread that made it.
+const WM_APP_MOVES: u32 = WM_APP + 0x33;
 
 #[derive(Debug, Clone, Copy)]
 pub enum SentinelEvent {
@@ -111,6 +114,43 @@ pub fn set_search_hotkey(on: bool) {
     }
 }
 
+static MOVES_WANTED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static MOVES: Cell<HWINEVENTHOOK> = const { Cell::new(HWINEVENTHOOK(std::ptr::null_mut())) };
+}
+
+/// Hear at once when the window in front is maximized, restored or resized, or leave that to the watcher's poll. It has
+/// a price: Windows reports the mouse pointer to the same hook, so this thread wakes at every move of the mouse. No
+/// filter keeps it out, it comes in the name of the window in front.
+pub fn follow_moves(on: bool) {
+    if MOVES_WANTED.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    let hwnd = HWND_SENTINEL.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as *mut core::ffi::c_void)), WM_APP_MOVES, WPARAM(on as usize), LPARAM(0));
+        }
+    }
+}
+
+/// On the sentinel thread.
+fn apply_moves(on: bool) {
+    let hook = MOVES.get();
+    if on == !hook.is_invalid() {
+        return;
+    }
+    let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+    MOVES.set(unsafe {
+        if on {
+            SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(window_state_hook), 0, 0, flags)
+        } else {
+            let _ = UnhookWinEvent(hook);
+            HWINEVENTHOOK::default()
+        }
+    });
+}
+
 /// "off" | "on" | "taken" (another program registered Alt+Space first).
 pub fn search_hotkey_status() -> &'static str {
     match SEARCH_STATE.load(Ordering::SeqCst) {
@@ -165,6 +205,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_APP_SEARCH_HOTKEY => {
             apply_search_hotkey(hwnd, wparam.0 != 0);
+            LRESULT(0)
+        }
+        WM_APP_MOVES => {
+            apply_moves(wparam.0 != 0);
             LRESULT(0)
         }
         WM_QUERYENDSESSION => {
@@ -368,19 +412,11 @@ pub fn start(callback: Callback) {
                     0,
                     WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
                 ),
-                SetWinEventHook(
-                    EVENT_OBJECT_LOCATIONCHANGE,
-                    EVENT_OBJECT_LOCATIONCHANGE,
-                    None,
-                    Some(window_state_hook),
-                    0,
-                    0,
-                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                ),
             ];
             THREAD_ID.store(GetCurrentThreadId(), Ordering::SeqCst);
             HWND_SENTINEL.store(hwnd.0 as isize, Ordering::SeqCst);
-            // Whatever was asked before this thread ran: Alt+Space and the reserved bands.
+            // Whatever was asked before this thread ran: moved windows, Alt+Space and the reserved bands.
+            apply_moves(MOVES_WANTED.load(Ordering::SeqCst));
             apply_search_hotkey(hwnd, SEARCH_WANTED.load(Ordering::SeqCst));
             super::appbar::sync();
             // Laptop panel brightness pushed by Windows (Fn keys): no polling. Desktops never send it.
@@ -407,6 +443,7 @@ pub fn start(callback: Callback) {
                     let _ = UnhookWinEvent(hook);
                 }
             }
+            apply_moves(false);
             HWND_SENTINEL.store(0, Ordering::SeqCst);
             let _ = WTSUnRegisterSessionNotification(hwnd);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_RESTORE_ID);

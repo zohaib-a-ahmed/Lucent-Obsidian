@@ -1727,6 +1727,7 @@ impl App {
             }
         }
         lucent_core::win32::dock::set_gaming(on);
+        self.sync_moves();
         lucent_core::win32::working_set::set_quiet(on);
         self.sync_demand();
         // The notch drops its live glass for the game (`notch_game_glass` keeps it), or gets it back.
@@ -2932,6 +2933,14 @@ impl App {
         let keep_others = s.keep_other_screens && s.dock_all_monitors;
         let rules = watch::Rules { auto_hide: s.auto_hide_dock, hide_on_fullscreen: s.hide_on_fullscreen, hide_on_maximized: s.hide_on_maximized, game_mode: s.game_mode, edge: DockEdge::parse(&s.position), desktop_only: s.desktop_only, keep_others, adaptive_keep_stretched: s.adaptive_keep_stretched, adaptive_split_stretch: s.adaptive_split_stretch };
         self.watch.set_docks(docks, rules);
+        self.sync_moves();
+    }
+
+    /// Only a dock that stays on screen has to make way at once for a window that is maximized or goes fullscreen. One
+    /// that hides by itself, or behind a game, is served well enough by the watcher's poll.
+    fn sync_moves(&self) {
+        let s = &self.settings;
+        lucent_core::win32::sentinel::follow_moves(!s.auto_hide_dock && !s.desktop_only && self.gaming.is_none());
     }
 
     fn island_event(&mut self, event: WindowEvent) {
